@@ -30,8 +30,21 @@ export default function StudyHub({db,member,session}){
   if(!canEdit||!selected||busy)return;
   setError('');setMessage('');setBusy(true);
   try{
-   for(const file of Array.from(files)){
-    if(!ACCEPT.includes(file.type)||file.size>MAX_BYTES){throw new Error('Only PNG, JPG, WebP and PDF files up to 10 MB are allowed.')}
+   for(const original of Array.from(files)){
+    let file=original;
+    const heic=/\.(heic|heif)$/i.test(original.name)||/^image\/(heic|heif)(-sequence)?$/i.test(original.type);
+    if(original.size>MAX_BYTES)throw new Error('Files must be 10 MB or smaller.');
+    if(heic){
+     try{
+      const {default:convert}=await import('heic2any');
+      const converted=await convert({blob:original,toType:'image/jpeg',quality:0.85});
+      const blob=Array.isArray(converted)?converted[0]:converted;
+      if(!blob||!blob.size)throw new Error('Empty image');
+      file=new File([blob],original.name.replace(/\.(heic|heif)$/i,'')+'.jpg',{type:'image/jpeg'});
+      if(file.size>MAX_BYTES)file=await optimizeImage(file,file.name);
+     }catch(e){throw new Error('Could not convert '+original.name+' to JPEG. Try exporting it as JPEG and uploading again.')}
+    }
+    if(!ACCEPT.includes(file.type)||file.size>MAX_BYTES){throw new Error('Only PNG, JPG, HEIC, HEIF, WebP and PDF files up to 10 MB are allowed.')}
     const extension=({ 'image/png':'png','image/jpeg':'jpg','image/webp':'webp','application/pdf':'pdf'})[file.type];
     const path=family+'/'+uid+'/'+crypto.randomUUID()+'.'+extension;
     const {error:uploadError}=await db.storage.from('study-materials').upload(path,file,{contentType:file.type,upsert:false});if(uploadError)throw uploadError;
@@ -78,7 +91,7 @@ export default function StudyHub({db,member,session}){
    </article>
    <article><h2>Add study materials</h2>{canEdit?<><form onSubmit={saveNote}><label className="field">Note title<input required maxLength="200" value={title} onChange={e=>setTitle(e.target.value)}/></label><label className="field">Notes<textarea required rows="6" value={body} onChange={e=>setBody(e.target.value)}/></label><button className="primary">Save note</button></form>
     <div className="study-drop" tabIndex="0" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();uploadFiles(e.dataTransfer.files)}} onPaste={e=>{const files=Array.from(e.clipboardData.files);if(files.length){e.preventDefault();uploadFiles(files)}}}>
-     <strong>Drop files or paste a screenshot here</strong><p className="muted">Click this area and press Command+V (Mac) or Ctrl+V (Windows).</p><label className="subtle study-upload">Choose files<input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" multiple hidden disabled={busy} onChange={e=>{uploadFiles(e.target.files);e.target.value=''}}/></label><p className="muted">PNG, JPG, WebP or PDF · 10 MB maximum each</p>{busy&&<p>Uploading…</p>}
+     <strong>Drop files or paste a screenshot here</strong><p className="muted">Click this area and press Command+V (Mac) or Ctrl+V (Windows).</p><label className="subtle study-upload">Choose files<input type="file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif,application/pdf" multiple hidden disabled={busy} onChange={e=>{uploadFiles(e.target.files);e.target.value=''}}/></label><p className="muted">PNG, JPG, HEIC, HEIF, WebP or PDF · 10 MB maximum each · HEIC/HEIF automatically converted to JPEG</p>{busy&&<p>Uploading…</p>}
     </div></>:<p className="muted">You do not have permission to edit study materials.</p>}</article>
   </div>}
  </div></div>}
