@@ -35,14 +35,40 @@ export default function StudyHub({db,member,session}){
     const heic=/\.(heic|heif)$/i.test(original.name)||/^image\/(heic|heif)(-sequence)?$/i.test(original.type);
     if(original.size>MAX_BYTES)throw new Error('Files must be 10 MB or smaller.');
     if(heic){
-     try{
-      const {default:convert}=await import('heic2any');
-      const converted=await convert({blob:original,toType:'image/jpeg',quality:0.85});
-      const blob=Array.isArray(converted)?converted[0]:converted;
-      if(!blob||!blob.size)throw new Error('Empty image');
-      file=new File([blob],original.name.replace(/\.(heic|heif)$/i,'')+'.jpg',{type:'image/jpeg'});
-      if(file.size>MAX_BYTES)file=await optimizeImage(file,file.name);
-     }catch(e){throw new Error('Could not convert '+original.name+' to JPEG. Try exporting it as JPEG and uploading again.')}
+     const errors=[];
+     const name=original.name.replace(/\.(heic|heif)$/i,'')+'.jpg';
+     const native=async()=>{
+      const url=URL.createObjectURL(original);
+      try{
+       const img=new Image();
+       await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(new Error('Native image decoding unavailable'));img.src=url});
+       const scale=Math.min(1,3000/Math.max(img.naturalWidth,img.naturalHeight));
+       const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+       const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas unavailable');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+       return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.85));
+      }finally{URL.revokeObjectURL(url)}
+     };
+     const methods=[
+      ['native',native],
+      ['heic-to',async()=>{const {heicTo}=await import('heic-to');return heicTo({blob:original,type:'image/jpeg',quality:0.85})}],
+      ['heic2any',async()=>{const {default:convert}=await import('heic2any');return convert({blob:original,toType:'image/jpeg',quality:0.85})}]
+     ];
+     let success=false;
+     for(const [method,decode] of methods){
+      try{
+       const result=await decode(),blob=Array.isArray(result)?result[0]:result;
+       if(!blob||!blob.size||blob.type!=='image/jpeg')throw new Error('No valid JPEG returned');
+       let candidate=new File([blob],name,{type:'image/jpeg'});
+       if(candidate.size>MAX_BYTES)candidate=await optimizeImage(candidate,name);
+       if(candidate.size>MAX_BYTES)throw new Error('Converted image exceeds limit');
+       file=candidate;success=true;break;
+      }catch(e){errors.push(method+': '+String(e?.message||e?.code||e).slice(0,180))}
+     }
+     if(!success){
+      const detail=(original.type||'unknown MIME')+'; '+(original.size/1048576).toFixed(2)+' MB; '+navigator.userAgent+'; '+errors.join(' | ');
+      console.warn('HEIC conversion failed',detail);
+      throw new Error('HEIC conversion failed. Please share these diagnostic details with your parent: '+detail);
+     }
     }
     if(!ACCEPT.includes(file.type)||file.size>MAX_BYTES){throw new Error('Only PNG, JPG, HEIC, HEIF, WebP and PDF files up to 10 MB are allowed.')}
     const extension=({ 'image/png':'png','image/jpeg':'jpg','image/webp':'webp','application/pdf':'pdf'})[file.type];
